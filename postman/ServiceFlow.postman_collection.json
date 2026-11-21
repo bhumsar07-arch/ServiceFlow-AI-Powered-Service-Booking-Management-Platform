@@ -1,0 +1,896 @@
+{
+  "info": {
+    "_postman_id": "0e7c2f5a-3b7d-4c2a-8f1e-6a9d2b4c7e10",
+    "name": "ServiceFlow API",
+    "description": "API tests for ServiceFlow.\n\n**Setup**\n1. Import this collection and the `ServiceFlow Local` environment.\n2. In the environment, set `demoPassword` to the value of `SEED_DEMO_PASSWORD` from `backend/.env`.\n3. Start the backend (`npm run dev`) after running `npm run db:seed`.\n\n**How authentication works here**\nThe API keeps tokens in HTTP-only cookies, so there are no token variables. Postman's cookie jar stores the cookies after a login request, exactly like a browser. To act as a different user, run that user's login request.\n\nThe collection-level pre-request script copies the `sf_csrf` cookie into the `X-CSRF-Token` header on every request, which is what the frontend does.\n\nRun the folders top to bottom.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Double-submit CSRF: echo the readable sf_csrf cookie in a header.",
+          "const csrf = pm.cookies.get('sf_csrf');",
+          "if (csrf) {",
+          "  pm.request.headers.upsert({ key: 'X-CSRF-Token', value: decodeURIComponent(csrf) });",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Liveness",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('reports ok', () => pm.expect(pm.response.json().data.status).to.eql('ok'));",
+                  "pm.test('has a request id header', () => pm.response.to.have.header('X-Request-Id'));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/health" }
+        }
+      ]
+    },
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Register customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "pm.test('returns the new user as a CUSTOMER', () => {",
+                  "  pm.expect(body.success).to.be.true;",
+                  "  pm.expect(body.data.user.role).to.eql('CUSTOMER');",
+                  "  pm.expect(body.data.user.id).to.be.a('string');",
+                  "});",
+                  "pm.test('does not leak password or tokens in the body', () => {",
+                  "  pm.expect(pm.response.text()).to.not.match(/password|token/i);",
+                  "});",
+                  "pm.test('sets the session cookies', () => {",
+                  "  pm.expect(pm.cookies.has('sf_access')).to.be.true;",
+                  "  pm.expect(pm.cookies.has('sf_csrf')).to.be.true;",
+                  "});",
+                  "pm.environment.set('userId', body.data.user.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman Customer\",\n  \"email\": \"postman-{{$timestamp}}-{{$randomInt}}@example.com\",\n  \"password\": \"Str0ngPassword\",\n  \"phone\": \"+919876543210\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/register"
+          }
+        },
+        {
+          "name": "Register - invalid body",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('error code is VALIDATION_ERROR', () => pm.expect(body.error.code).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('lists the invalid fields', () => {",
+                  "  const fields = body.error.details.map((d) => d.field);",
+                  "  pm.expect(fields).to.include.members(['email', 'password']);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Bad Input\",\n  \"email\": \"not-an-email\",\n  \"password\": \"short\"\n}" },
+            "url": "{{baseUrl}}/auth/register"
+          }
+        },
+        {
+          "name": "Register - cannot self-assign ADMIN",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('role is the rejected field', () => {",
+                  "  pm.expect(pm.response.json().error.details.map((d) => d.field)).to.include('role');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Wannabe Admin\",\n  \"email\": \"admin-attempt-{{$timestamp}}@example.com\",\n  \"password\": \"Str0ngPassword\",\n  \"role\": \"ADMIN\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/register"
+          }
+        },
+        {
+          "name": "Login - wrong password",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 401', () => pm.response.to.have.status(401));",
+                  "pm.test('message does not reveal whether the email exists', () => {",
+                  "  pm.expect(pm.response.json().error.message).to.eql('Invalid email or password.');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"definitely-wrong-1\"\n}" },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Login as customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('logged in as CUSTOMER', () => pm.expect(pm.response.json().data.user.role).to.eql('CUSTOMER'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"{{demoPassword}}\"\n}" },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Current user",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('returns the logged-in customer', () => {",
+                  "  pm.expect(pm.response.json().data.user.email).to.eql(pm.environment.get('customerEmail'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/auth/me" }
+        },
+        {
+          "name": "Customer cannot call admin API",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 403', () => pm.response.to.have.status(403));",
+                  "pm.test('error code is FORBIDDEN and no data is returned', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('FORBIDDEN');",
+                  "  pm.expect(body.data).to.be.undefined;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/admin/users" }
+        },
+        {
+          "name": "Refresh session",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('issues a new access cookie', () => pm.expect(pm.cookies.has('sf_access')).to.be.true);"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "POST", "header": [], "url": "{{baseUrl}}/auth/refresh" }
+        },
+        {
+          "name": "Logout without CSRF header is blocked",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["// Simulate a forged cross-site request: cookies are sent, the header is not.", "pm.request.headers.remove('X-CSRF-Token');"]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 403', () => pm.response.to.have.status(403));",
+                  "pm.test('error code is CSRF_TOKEN_INVALID', () => pm.expect(pm.response.json().error.code).to.eql('CSRF_TOKEN_INVALID'));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "POST", "header": [], "url": "{{baseUrl}}/auth/logout" }
+        },
+        {
+          "name": "Logout",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "type": "text/javascript", "exec": ["pm.test('status is 200', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": { "method": "POST", "header": [], "url": "{{baseUrl}}/auth/logout" }
+        },
+        {
+          "name": "Current user after logout",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 401', () => pm.response.to.have.status(401));",
+                  "pm.test('error code is UNAUTHORIZED', () => pm.expect(pm.response.json().error.code).to.eql('UNAUTHORIZED'));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/auth/me" }
+        }
+      ]
+    },
+    {
+      "name": "Services",
+      "description": "Public catalogue. No login needed.",
+      "item": [
+        {
+          "name": "List categories",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('returns active categories', () => {",
+            "  pm.expect(body.data).to.be.an('array').that.is.not.empty;",
+            "  body.data.forEach((c) => pm.expect(c.isActive).to.be.true);",
+            "});",
+            "pm.environment.set('categoryId', body.data[0].id);"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/categories" }
+        },
+        {
+          "name": "List services in category",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('every service belongs to the category', () => {",
+            "  body.data.forEach((s) => pm.expect(s.category.id).to.eql(pm.environment.get('categoryId')));",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/categories/{{categoryId}}/services" }
+        },
+        {
+          "name": "Search services",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('has pagination meta', () => pm.expect(body.meta).to.include.keys('page', 'limit', 'total', 'totalPages'));",
+            "pm.test('results match the search text', () => body.data.forEach((s) => pm.expect(s.name.toLowerCase()).to.include('ac')));",
+            "pm.environment.set('serviceId', body.data[0].id);"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/services?search=AC general&limit=5", "host": ["{{baseUrl}}"], "path": ["services"], "query": [{ "key": "search", "value": "AC general" }, { "key": "limit", "value": "5" }] } }
+        },
+        {
+          "name": "Get service",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('returns the requested service', () => pm.expect(pm.response.json().data.id).to.eql(pm.environment.get('serviceId')));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/services/{{serviceId}}" }
+        },
+        {
+          "name": "Get service - malformed id",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('error code is VALIDATION_ERROR', () => pm.expect(pm.response.json().error.code).to.eql('VALIDATION_ERROR'));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/services/not-a-uuid" }
+        }
+      ]
+    },
+    {
+      "name": "Providers",
+      "item": [
+        {
+          "name": "Search providers by service, cheapest first",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('each result has a price for the service, in ascending order', () => {",
+            "  const prices = body.data.map((p) => p.price);",
+            "  prices.forEach((price) => pm.expect(price).to.be.a('number'));",
+            "  pm.expect(prices).to.eql([...prices].sort((a, b) => a - b));",
+            "});",
+            "pm.test('does not expose private fields', () => pm.expect(pm.response.text()).to.not.match(/email|phone|userId/));",
+            "pm.environment.set('providerId', body.data[0].id);"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/providers?serviceId={{serviceId}}&sort=price", "host": ["{{baseUrl}}"], "path": ["providers"], "query": [
+            { "key": "serviceId", "value": "{{serviceId}}" },
+            { "key": "sort", "value": "price" },
+            { "key": "city", "value": "Pune", "disabled": true },
+            { "key": "minRating", "value": "4", "disabled": true },
+            { "key": "categoryId", "value": "{{categoryId}}", "disabled": true },
+            { "key": "availableFrom", "value": "2026-11-22T00:00:00Z", "disabled": true },
+            { "key": "availableTo", "value": "2026-11-23T00:00:00Z", "disabled": true }
+          ] } }
+        },
+        {
+          "name": "Search - price sort without service is rejected",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('sort is the rejected field', () => pm.expect(pm.response.json().error.details.map((d) => d.field)).to.include('sort'));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/providers?sort=price", "host": ["{{baseUrl}}"], "path": ["providers"], "query": [{ "key": "sort", "value": "price" }] } }
+        },
+        {
+          "name": "Get provider",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('returns the public profile', () => pm.expect(pm.response.json().data).to.include.keys('businessName', 'city', 'averageRating', 'reviewCount'));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/providers/{{providerId}}" }
+        },
+        {
+          "name": "Provider services",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('each listing has a price and duration', () => pm.response.json().data.forEach((l) => {",
+            "  pm.expect(l.price).to.be.above(0);",
+            "  pm.expect(l.estimatedDurationMinutes).to.be.above(0);",
+            "}));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/providers/{{providerId}}/services" }
+        },
+        {
+          "name": "Provider open slots",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('only AVAILABLE future slots are returned', () => pm.response.json().data.forEach((s) => {",
+            "  pm.expect(s.status).to.eql('AVAILABLE');",
+            "  pm.expect(new Date(s.startTime).getTime()).to.be.above(Date.now());",
+            "}));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/providers/{{providerId}}/slots" }
+        },
+        {
+          "name": "Login as provider",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('logged in as PROVIDER', () => pm.expect(pm.response.json().data.user.role).to.eql('PROVIDER'));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{providerEmail}}\",\n  \"password\": \"{{demoPassword}}\"\n}" }, "url": "{{baseUrl}}/auth/login" }
+        },
+        {
+          "name": "My provider profile",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('includes approval status', () => pm.expect(pm.response.json().data.approvalStatus).to.be.oneOf(['PENDING', 'APPROVED', 'REJECTED']));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/providers/profile" }
+        },
+        {
+          "name": "Update my profile",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const data = pm.response.json().data;",
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('service area is updated', () => pm.expect(data.serviceArea).to.eql('Kothrud, Baner, Aundh'));",
+            "pm.test('approval status cannot be changed by the provider', () => pm.expect(data.approvalStatus).to.not.eql('REJECTED'));"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"serviceArea\": \"Kothrud, Baner, Aundh\",\n  \"approvalStatus\": \"REJECTED\"\n}" }, "url": "{{baseUrl}}/providers/profile" }
+        },
+        {
+          "name": "My service listings",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('returns listings', () => pm.expect(body.data).to.be.an('array').that.is.not.empty);",
+            "pm.environment.set('providerServiceId', body.data[0].id);",
+            "pm.environment.set('listedServiceId', body.data[0].service.id);"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/provider-services" }
+        },
+        {
+          "name": "Add listing - duplicate service",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));",
+            "pm.test('error code is CONFLICT', () => pm.expect(pm.response.json().error.code).to.eql('CONFLICT'));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"serviceId\": \"{{listedServiceId}}\",\n  \"price\": 500,\n  \"estimatedDurationMinutes\": 60\n}" }, "url": "{{baseUrl}}/provider-services" }
+        },
+        {
+          "name": "Add listing - invalid price",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('price is the rejected field', () => pm.expect(pm.response.json().error.details.map((d) => d.field)).to.include('price'));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"serviceId\": \"{{listedServiceId}}\",\n  \"price\": -10,\n  \"estimatedDurationMinutes\": 60\n}" }, "url": "{{baseUrl}}/provider-services" }
+        },
+        {
+          "name": "Update listing price",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('price is updated', () => pm.expect(pm.response.json().data.price).to.eql(649));"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"price\": 649\n}" }, "url": "{{baseUrl}}/provider-services/{{providerServiceId}}" }
+        }
+      ]
+    },
+    {
+      "name": "Availability",
+      "description": "Run after 'Login as provider' in the Providers folder.",
+      "item": [
+        {
+          "name": "Create slot",
+          "event": [
+            { "listen": "prerequest", "script": { "type": "text/javascript", "exec": [
+              "// A one-hour slot at a random minute 30 to 60 days ahead, so reruns do not collide.",
+              "const start = new Date(Date.now() + (30 + Math.floor(Math.random() * 30)) * 86400000 + Math.floor(Math.random() * 1440) * 60000);",
+              "start.setSeconds(0, 0);",
+              "pm.environment.set('slotStart', start.toISOString());",
+              "pm.environment.set('slotEnd', new Date(start.getTime() + 3600000).toISOString());"
+            ] } },
+            { "listen": "test", "script": { "type": "text/javascript", "exec": [
+              "const body = pm.response.json();",
+              "pm.test('status is 201', () => pm.response.to.have.status(201));",
+              "pm.test('slot is AVAILABLE', () => pm.expect(body.data.status).to.eql('AVAILABLE'));",
+              "pm.environment.set('slotId', body.data.id);"
+            ] } }
+          ],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"startTime\": \"{{slotStart}}\",\n  \"endTime\": \"{{slotEnd}}\"\n}" }, "url": "{{baseUrl}}/availability" }
+        },
+        {
+          "name": "Create slot - overlap is rejected",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));",
+            "pm.test('error code is CONFLICT', () => pm.expect(pm.response.json().error.code).to.eql('CONFLICT'));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"startTime\": \"{{slotStart}}\",\n  \"endTime\": \"{{slotEnd}}\"\n}" }, "url": "{{baseUrl}}/availability" }
+        },
+        {
+          "name": "Create slot - in the past",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"startTime\": \"2020-01-01T10:00:00Z\",\n  \"endTime\": \"2020-01-01T11:00:00Z\"\n}" }, "url": "{{baseUrl}}/availability" }
+        },
+        {
+          "name": "My slots",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('contains the new slot', () => pm.expect(pm.response.json().data.map((s) => s.id)).to.include(pm.environment.get('slotId')));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/availability" }
+        },
+        {
+          "name": "Delete slot",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }],
+          "request": { "method": "DELETE", "header": [], "url": "{{baseUrl}}/availability/{{slotId}}" }
+        },
+        {
+          "name": "Delete slot again - not found",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 404', () => pm.response.to.have.status(404));"
+          ] } }],
+          "request": { "method": "DELETE", "header": [], "url": "{{baseUrl}}/availability/{{slotId}}" }
+        },
+        {
+          "name": "Provider cannot call admin API",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 403', () => pm.response.to.have.status(403));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/admin/providers" }
+        },
+        {
+          "name": "Logout provider",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));"
+          ] } }],
+          "request": { "method": "POST", "header": [], "url": "{{baseUrl}}/auth/logout" }
+        }
+      ]
+    },
+    {
+      "name": "Bookings",
+      "description": "Walks one booking through its lifecycle. Run top to bottom, after the Services folder.",
+      "item": [
+        {
+          "name": "Login as provider (to find own profile)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{providerEmail}}\",\n  \"password\": \"{{demoPassword}}\"\n}" }, "url": "{{baseUrl}}/auth/login" }
+        },
+        {
+          "name": "Provider profile and listing",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": [
+              "pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "pm.environment.set('providerId', pm.response.json().data.id);",
+              "pm.sendRequest({ url: pm.environment.get('baseUrl') + '/provider-services', method: 'GET' }, (err, res) => {",
+              "  pm.test('provider has a service listing', () => pm.expect(res.json().data).to.be.an('array').that.is.not.empty);",
+              "  pm.environment.set('serviceId', res.json().data[0].service.id);",
+              "  pm.environment.set('expectedPrice', res.json().data[0].price);",
+              "});"
+            ] } }
+          ],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/providers/profile" }
+        },
+        {
+          "name": "Open a slot to book",
+          "event": [
+            { "listen": "prerequest", "script": { "type": "text/javascript", "exec": [
+              "const start = new Date(Date.now() + (30 + Math.floor(Math.random() * 30)) * 86400000 + Math.floor(Math.random() * 1440) * 60000);",
+              "start.setSeconds(0, 0);",
+              "pm.environment.set('slotStart', start.toISOString());",
+              "pm.environment.set('slotEnd', new Date(start.getTime() + 3600000).toISOString());"
+            ] } },
+            { "listen": "test", "script": { "type": "text/javascript", "exec": [
+              "pm.test('status is 201', () => pm.response.to.have.status(201));",
+              "pm.environment.set('slotId', pm.response.json().data.id);"
+            ] } }
+          ],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"startTime\": \"{{slotStart}}\",\n  \"endTime\": \"{{slotEnd}}\"\n}" }, "url": "{{baseUrl}}/availability" }
+        },
+        {
+          "name": "Provider cannot create a booking",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 403', () => pm.response.to.have.status(403));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"slotId\": \"{{slotId}}\",\n  \"serviceId\": \"{{serviceId}}\"\n}" }, "url": "{{baseUrl}}/bookings" }
+        },
+        {
+          "name": "Login as customer",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.environment.set('idempotencyKey', 'postman-' + Date.now() + '-' + Math.floor(Math.random() * 1e6));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"{{demoPassword}}\"\n}" }, "url": "{{baseUrl}}/auth/login" }
+        },
+        {
+          "name": "Create booking - invalid body",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('lists the invalid fields', () => pm.expect(pm.response.json().error.details.map((d) => d.field)).to.include.members(['slotId', 'serviceId']));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"slotId\": \"not-a-uuid\"\n}" }, "url": "{{baseUrl}}/bookings" }
+        },
+        {
+          "name": "Create booking (client price is ignored)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.test('status is 201', () => pm.response.to.have.status(201));",
+            "pm.test('booking is PENDING', () => pm.expect(body.data.status).to.eql('PENDING'));",
+            "pm.test('price comes from the provider listing, not from the request', () => {",
+            "  pm.expect(body.data.price).to.eql(Number(pm.environment.get('expectedPrice')));",
+            "  pm.expect(body.data.price).to.not.eql(1);",
+            "});",
+            "pm.test('is not a replay', () => pm.expect(pm.response.headers.has('Idempotent-Replayed')).to.be.false);",
+            "pm.environment.set('bookingId', body.data.id);"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }], "body": { "mode": "raw", "raw": "{\n  \"slotId\": \"{{slotId}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"description\": \"AC is not cooling and makes a noise\",\n  \"price\": 1,\n  \"status\": \"CONFIRMED\"\n}" }, "url": "{{baseUrl}}/bookings" }
+        },
+        {
+          "name": "Retry with the same Idempotency-Key",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200, not 201', () => pm.response.to.have.status(200));",
+            "pm.test('returns the same booking', () => pm.expect(pm.response.json().data.id).to.eql(pm.environment.get('bookingId')));",
+            "pm.test('is marked as a replay', () => pm.expect(pm.response.headers.get('Idempotent-Replayed')).to.eql('true'));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }], "body": { "mode": "raw", "raw": "{\n  \"slotId\": \"{{slotId}}\",\n  \"serviceId\": \"{{serviceId}}\"\n}" }, "url": "{{baseUrl}}/bookings" }
+        },
+        {
+          "name": "Book the same slot again without a key",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));",
+            "pm.test('error code is SLOT_UNAVAILABLE', () => pm.expect(pm.response.json().error.code).to.eql('SLOT_UNAVAILABLE'));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"slotId\": \"{{slotId}}\",\n  \"serviceId\": \"{{serviceId}}\"\n}" }, "url": "{{baseUrl}}/bookings" }
+        },
+        {
+          "name": "My bookings",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('contains the new booking', () => pm.expect(body.data.map((b) => b.id)).to.include(pm.environment.get('bookingId')));",
+            "pm.test('has pagination meta', () => pm.expect(body.meta).to.include.keys('page', 'limit', 'total', 'totalPages'));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/bookings?status=PENDING&when=upcoming", "host": ["{{baseUrl}}"], "path": ["bookings"], "query": [{ "key": "status", "value": "PENDING" }, { "key": "when", "value": "upcoming" }] } }
+        },
+        {
+          "name": "Customer cannot confirm own booking",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 403', () => pm.response.to.have.status(403));"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"status\": \"CONFIRMED\"\n}" }, "url": "{{baseUrl}}/bookings/{{bookingId}}/status" }
+        },
+        {
+          "name": "Login as provider",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{providerEmail}}\",\n  \"password\": \"{{demoPassword}}\"\n}" }, "url": "{{baseUrl}}/auth/login" }
+        },
+        {
+          "name": "Invalid transition - complete a pending booking",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));",
+            "pm.test('error code is INVALID_TRANSITION', () => pm.expect(pm.response.json().error.code).to.eql('INVALID_TRANSITION'));"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"status\": \"COMPLETED\"\n}" }, "url": "{{baseUrl}}/bookings/{{bookingId}}/status" }
+        },
+        {
+          "name": "Confirm booking",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('booking is CONFIRMED', () => pm.expect(pm.response.json().data.status).to.eql('CONFIRMED'));"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"status\": \"CONFIRMED\"\n}" }, "url": "{{baseUrl}}/bookings/{{bookingId}}/status" }
+        },
+        {
+          "name": "Start job",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('booking is IN_PROGRESS', () => pm.expect(pm.response.json().data.status).to.eql('IN_PROGRESS'));"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"status\": \"IN_PROGRESS\"\n}" }, "url": "{{baseUrl}}/bookings/{{bookingId}}/status" }
+        },
+        {
+          "name": "Complete job",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('booking is COMPLETED', () => pm.expect(pm.response.json().data.status).to.eql('COMPLETED'));"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"status\": \"COMPLETED\",\n  \"note\": \"Cleaned filters and topped up gas\"\n}" }, "url": "{{baseUrl}}/bookings/{{bookingId}}/status" }
+        },
+        {
+          "name": "Booking details and history",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const data = pm.response.json().data;",
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('history records every step in order', () => {",
+            "  pm.expect(data.events.map((e) => e.newStatus)).to.eql(['PENDING', 'CONFIRMED', 'IN_PROGRESS', 'COMPLETED']);",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/bookings/{{bookingId}}" }
+        },
+        {
+          "name": "Cancel a completed booking is refused",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));",
+            "pm.test('error code is INVALID_TRANSITION', () => pm.expect(pm.response.json().error.code).to.eql('INVALID_TRANSITION'));"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Changed my mind\"\n}" }, "url": "{{baseUrl}}/bookings/{{bookingId}}/cancel" }
+        },
+        {
+          "name": "Unknown booking id",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 404', () => pm.response.to.have.status(404));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/bookings/3f2b1c1e-6a0d-4a51-9a4e-0c5a7f6f0b11" }
+        },
+        {
+          "name": "Logout",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));"
+          ] } }],
+          "request": { "method": "POST", "header": [], "url": "{{baseUrl}}/auth/logout" }
+        }
+      ]
+    },
+    {
+      "name": "Admin",
+      "item": [
+        {
+          "name": "Login as admin",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('logged in as ADMIN', () => pm.expect(pm.response.json().data.user.role).to.eql('ADMIN'));",
+                  "pm.environment.set('adminUserId', pm.response.json().data.user.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{demoPassword}}\"\n}" },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "List users",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('returns a page of users with pagination meta', () => {",
+                  "  pm.expect(body.data).to.be.an('array');",
+                  "  pm.expect(body.data.length).to.be.at.most(5);",
+                  "  pm.expect(body.meta).to.include.keys('page', 'limit', 'total', 'totalPages');",
+                  "});",
+                  "pm.test('never exposes password hashes', () => pm.expect(pm.response.text()).to.not.match(/password/i));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/admin/users?page=1&limit=5",
+              "host": ["{{baseUrl}}"],
+              "path": ["admin", "users"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "5" },
+                { "key": "role", "value": "PROVIDER", "disabled": true },
+                { "key": "status", "value": "ACTIVE", "disabled": true },
+                { "key": "search", "value": "demo", "disabled": true }
+              ]
+            }
+          }
+        },
+        {
+          "name": "List users - limit too large",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('limit is the rejected field', () => {",
+                  "  pm.expect(pm.response.json().error.details.map((d) => d.field)).to.include('limit');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/admin/users?limit=5000",
+              "host": ["{{baseUrl}}"],
+              "path": ["admin", "users"],
+              "query": [{ "key": "limit", "value": "5000" }]
+            }
+          }
+        },
+        {
+          "name": "List provider applications",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('includes owner details and approval status', () => body.data.forEach((p) => pm.expect(p).to.include.keys('ownerEmail', 'approvalStatus')));",
+            "pm.environment.set('adminProviderId', body.data[0].id);"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/admin/providers", "host": ["{{baseUrl}}"], "path": ["admin", "providers"], "query": [{ "key": "approvalStatus", "value": "PENDING", "disabled": true }] } }
+        },
+        {
+          "name": "Reject provider - reason required",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('reason is the rejected field', () => pm.expect(pm.response.json().error.details.map((d) => d.field)).to.include('reason'));"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"status\": \"REJECTED\"\n}" }, "url": "{{baseUrl}}/admin/providers/{{adminProviderId}}/approval" }
+        },
+        {
+          "name": "Approve provider",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('provider is APPROVED', () => pm.expect(pm.response.json().data.approvalStatus).to.eql('APPROVED'));"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"status\": \"APPROVED\"\n}" }, "url": "{{baseUrl}}/admin/providers/{{adminProviderId}}/approval" }
+        },
+        {
+          "name": "Create category",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.test('status is 201', () => pm.response.to.have.status(201));",
+            "pm.environment.set('newCategoryId', body.data.id);"
+          ] } }],
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"name\": \"Postman Category {{$timestamp}}\",\n  \"description\": \"Created by the Postman collection\"\n}" }, "url": "{{baseUrl}}/admin/categories" }
+        },
+        {
+          "name": "Deactivate category",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('category is inactive', () => pm.expect(pm.response.json().data.isActive).to.be.false);"
+          ] } }],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"isActive\": false\n}" }, "url": "{{baseUrl}}/admin/categories/{{newCategoryId}}" }
+        },
+        {
+          "name": "Delete category",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }],
+          "request": { "method": "DELETE", "header": [], "url": "{{baseUrl}}/admin/categories/{{newCategoryId}}" }
+        },
+        {
+          "name": "Suspend own account is refused",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": [
+              "pm.test('status is 400', () => pm.response.to.have.status(400));"
+            ] } }
+          ],
+          "request": { "method": "PATCH", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"status\": \"SUSPENDED\"\n}" }, "url": "{{baseUrl}}/admin/users/{{adminUserId}}/status" }
+        },
+        {
+          "name": "Logout admin",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "type": "text/javascript", "exec": ["pm.test('status is 200', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": { "method": "POST", "header": [], "url": "{{baseUrl}}/auth/logout" }
+        }
+      ]
+    }
+  ]
+}
