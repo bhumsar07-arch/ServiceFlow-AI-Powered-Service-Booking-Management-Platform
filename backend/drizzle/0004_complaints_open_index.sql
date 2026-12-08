@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "complaints_one_open_per_booking_user_idx" ON "complaints" USING btree ("booking_id","raised_by") WHERE "complaints"."status" IN ('OPEN', 'IN_REVIEW');

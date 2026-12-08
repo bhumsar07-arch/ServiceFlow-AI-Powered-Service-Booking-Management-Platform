@@ -9,9 +9,9 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss()],
     server: {
-      port: 5173,
+      port: 5174,
       strictPort: true,
-      // In development the browser calls http://localhost:5173/api/... and Vite
+      // In development the browser calls http://localhost:5174/api/... and Vite
       // forwards it to Express. The browser sees a single origin, so auth cookies
       // are first-party and no CORS preflight is needed.
       proxy: {

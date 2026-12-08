@@ -1,11 +1,11 @@
 """ServiceFlow AI service entry point.
 
-Run locally with:  uvicorn app.main:app --reload --port 8000
+Run locally with:  uvicorn app.main:app --reload --port 8100
 """
 
 from fastapi import FastAPI
 
-from app.api import health
+from app.api import ai, health
 from app.core.config import get_settings
 
 
@@ -23,6 +23,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(health.router)
+    app.include_router(ai.router)
     return app
 
 

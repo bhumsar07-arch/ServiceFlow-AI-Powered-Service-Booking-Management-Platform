@@ -35,3 +35,15 @@ export const authLimiter = limiter({
   skipSuccessfulRequests: true,
   message: 'Too many attempts. Please try again in a few minutes.',
 });
+
+/**
+ * AI endpoints cost real money per call (LLM tokens), so each LOGGED-IN USER
+ * gets a small budget. Keyed by user id, not IP, so it must be placed after
+ * `authenticate`.
+ */
+export const aiLimiter = limiter({
+  windowMs: 60 * 60 * 1000,
+  limit: 40,
+  keyGenerator: (req) => `ai:${req.user.id}`,
+  message: 'You have used the AI assistant a lot in the last hour. Please try again later.',
+});

@@ -3,12 +3,15 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { closeDatabase } from './db/client.js';
 import { closeRedis, getRedis } from './config/redis.js';
+import { closeQueues } from './queues/producer.js';
+import { startRealtimeRelay, stopRealtimeRelay } from './realtime/bus.js';
 
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
-  logger.info(`ServiceFlow API listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
+  logger.info(`ServiceFlow API listening on http://localhost:${env.PORT} (${env.NODE_ENV}, queue mode: ${env.queueMode})`);
   getRedis(); // start connecting in the background; failure is logged, not fatal
+  startRealtimeRelay(); // receive notifications created by the worker process
 });
 
 server.on('error', (err) => {
@@ -31,9 +34,11 @@ async function shutdown(signal) {
   setTimeout(() => process.exit(1), 10_000).unref();
 
   server.close(async () => {
-    await Promise.allSettled([closeDatabase(), closeRedis()]);
+    await Promise.allSettled([stopRealtimeRelay(), closeQueues(), closeDatabase(), closeRedis()]);
     process.exit(0);
   });
+  // SSE streams never finish on their own; end them after normal requests had a moment to complete.
+  setTimeout(() => server.closeAllConnections(), 3_000).unref();
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));

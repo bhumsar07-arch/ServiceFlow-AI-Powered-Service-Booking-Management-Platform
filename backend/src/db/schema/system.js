@@ -1,4 +1,4 @@
-import { boolean, index, integer, jsonb, pgTable, text, uuid, varchar } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, pgTable, text, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 import { createdAt, id, updatedAt } from './columns.js';
 import { aiInteractionStatusEnum, messageRoleEnum } from './enums.js';
 import { users } from './users.js';
@@ -14,11 +14,22 @@ export const notifications = pgTable(
     type: varchar('type', { length: 50 }).notNull(),
     title: varchar('title', { length: 200 }).notNull(),
     message: text('message').notNull(),
+    // Small structured payload for the UI, e.g. { "bookingId": "…" } to build a link.
+    data: jsonb('data'),
+    /**
+     * Idempotency for background jobs. A job that is retried after it already
+     * inserted its notification hits the unique index below and inserts nothing,
+     * so a retry can never notify a user twice.
+     */
+    dedupeKey: varchar('dedupe_key', { length: 150 }),
     isRead: boolean('is_read').notNull().default(false),
     createdAt: createdAt(),
   },
-  // "My unread notifications, newest first."
-  (t) => [index('notifications_user_read_created_idx').on(t.userId, t.isRead, t.createdAt)],
+  (t) => [
+    // "My unread notifications, newest first."
+    index('notifications_user_read_created_idx').on(t.userId, t.isRead, t.createdAt),
+    uniqueIndex('notifications_user_dedupe_key_idx').on(t.userId, t.dedupeKey),
+  ],
 );
 
 /** An AI assistant chat session. */

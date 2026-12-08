@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, numeric, pgTable, text, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import { check, index, integer, jsonb, numeric, pgTable, text, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 import { createdAt, id, timestamptz, updatedAt } from './columns.js';
-import { bookingStatusEnum } from './enums.js';
+import { bookingStatusEnum, complaintStatusEnum, reviewSentimentEnum } from './enums.js';
 import { users } from './users.js';
 import { services } from './catalog.js';
 import { availabilitySlots, providerProfiles } from './providers.js';
@@ -103,5 +103,58 @@ export const reviews = pgTable(
   (t) => [
     check('reviews_rating_check', sql`${t.rating} BETWEEN 1 AND 5`),
     index('reviews_provider_created_idx').on(t.providerId, t.createdAt),
+  ],
+);
+
+/**
+ * AI analysis of one review, written by a background job (one-to-one with reviews).
+ * Kept in its own table because it is optional, produced later, and may be
+ * regenerated; the review itself never changes.
+ */
+export const reviewAnalyses = pgTable(
+  'review_analyses',
+  {
+    id: id(),
+    reviewId: uuid('review_id')
+      .notNull()
+      .unique()
+      .references(() => reviews.id, { onDelete: 'cascade' }),
+    sentiment: reviewSentimentEnum('sentiment').notNull(),
+    // A subset of REVIEW_CATEGORIES, validated before it is stored.
+    categories: jsonb('categories').notNull().default(sql`'[]'::jsonb`),
+    summary: text('summary'),
+    model: varchar('model', { length: 100 }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('review_analyses_sentiment_idx').on(t.sentiment)],
+);
+
+/** A dispute raised by the customer or provider of a booking, handled by administrators. */
+export const complaints = pgTable(
+  'complaints',
+  {
+    id: id(),
+    bookingId: uuid('booking_id')
+      .notNull()
+      .references(() => bookings.id, { onDelete: 'cascade' }),
+    raisedBy: uuid('raised_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    subject: varchar('subject', { length: 150 }).notNull(),
+    description: text('description').notNull(),
+    status: complaintStatusEnum('status').notNull().default('OPEN'),
+    resolution: text('resolution'),
+    resolvedBy: uuid('resolved_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('complaints_status_created_idx').on(t.status, t.createdAt),
+    index('complaints_raised_by_idx').on(t.raisedBy),
+    index('complaints_booking_id_idx').on(t.bookingId),
+    // One unresolved complaint per person per booking. Once resolved, a new one may be raised.
+    uniqueIndex('complaints_one_open_per_booking_user_idx')
+      .on(t.bookingId, t.raisedBy)
+      .where(sql`${t.status} IN ('OPEN', 'IN_REVIEW')`),
   ],
 );

@@ -2,7 +2,13 @@
 
 An AI-powered service marketplace and booking platform. Customers find and book service professionals (AC repair, plumbing, electrical work and so on), providers manage their services and schedule, and administrators run the platform.
 
-> **Project status:** Milestones 0 to 3 are complete. The backend API supports authentication with role-based access control, the service catalogue, provider profiles with administrator approval, provider search, availability slots, and the full booking lifecycle with concurrency-safe booking and idempotent retries, all covered by automated tests. Background jobs, reviews, AI features and the real user interface are not built yet. See the [roadmap](#roadmap).
+> **Project status:** All milestones (0–7) are implemented. See [What is verified](#what-is-verified) for exactly what has and has not been tested, including two parts that need your own setup: a Redis server (for the BullMQ worker) and an LLM API key (for real AI answers).
+
+## Features
+
+- **Customers:** search approved providers by service, city, date and rating; book an open slot (double-booking-proof, idempotent); cancel within policy; review completed jobs; raise complaints; live notifications; describe a problem in plain words and let AI structure it; chat with a booking assistant that proposes real, available providers.
+- **Providers:** business profile (admin-approved), services and prices, availability slots, accept / decline / start / complete jobs, AI job briefs, reviews with AI sentiment and themes, dashboard with charts.
+- **Administrators:** approve providers, suspend users, manage the catalogue, override bookings (audited), handle complaints, review insights, platform dashboard, background job monitor, AI usage.
 
 ## Technology stack
 
@@ -36,8 +42,10 @@ The browser only ever talks to the Express backend. The backend calls the AI ser
 backend/      Express API (src/modules/<feature> holds routes, services and repositories)
 frontend/     React single-page application
 ai-service/   FastAPI service for all LLM features
-postman/      Postman collection and environment (added from Milestone 1)
-docs/         Architecture notes and decision records
+e2e/          Playwright browser tests (run against the local stack)
+postman/      Postman collection and environment
+docs/         Architecture, database, API, AI, jobs, security review, deployment, ADRs
+render.yaml   Render blueprint (API, worker, AI service); frontend/vercel.json for Vercel
 ```
 
 ## Prerequisites
@@ -45,7 +53,8 @@ docs/         Architecture notes and decision records
 - Node.js 20 or newer
 - Python 3.11 or newer
 - PostgreSQL 15 or newer, running locally
-- Redis 6.2 or newer (needed from Milestone 4). On Windows without Docker or WSL, use [Memurai](https://www.memurai.com/) or a hosted Redis URL.
+- Redis 6.2 or newer, for background jobs with retries and reminders. Optional for local development (`QUEUE_MODE=inline`). On Windows without Docker or WSL, use [Memurai](https://www.memurai.com/) or a hosted Redis URL.
+- Optional: a [Groq](https://console.groq.com/) or [Google AI Studio](https://aistudio.google.com/) API key for the AI features.
 
 ## Setup
 
@@ -115,7 +124,7 @@ pip install -r requirements-dev.txt
 cp .env.example .env
 ```
 
-Set `INTERNAL_API_KEY` in `ai-service/.env` to the same value as `AI_SERVICE_API_KEY` in `backend/.env`.
+Set `INTERNAL_API_KEY` in `ai-service/.env` to the same value as `AI_SERVICE_API_KEY` in `backend/.env`. To enable real AI answers, set `GROQ_API_KEY` (with `LLM_PROVIDER=groq`) or `GEMINI_API_KEY` (with `LLM_PROVIDER=gemini`) and restart the AI service. Without a key, AI features show "not configured" and everything else works.
 
 **3. Frontend**
 
@@ -131,10 +140,12 @@ Each application runs in its own terminal.
 | Application | Command | URL |
 |---|---|---|
 | Backend | `cd backend` then `npm run dev` | http://localhost:4000/api/v1/health |
-| AI service | `cd ai-service` then `.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000` | http://localhost:8000/health |
-| Frontend | `cd frontend` then `npm run dev` | http://localhost:5173 |
+| Worker (needs Redis) | `cd backend` then `npm run worker` | — |
+| AI service | `cd ai-service` then `.venv\Scripts\python -m uvicorn app.main:app --reload --port 8100` | http://localhost:8100/health |
+| Frontend | `cd frontend` then `npm run dev` | **http://localhost:5174** |
+| API docs | (served by the backend) | http://localhost:4000/api/docs |
 
-The frontend page shows a live status panel for PostgreSQL, Redis and the AI service.
+**Background jobs.** With Redis running, leave `QUEUE_MODE` unset (defaults to `bullmq`) and start the worker. Without Redis, set `QUEUE_MODE=inline` in `backend/.env`: notifications and AI review analysis run inside the API process, but there are no retries and no scheduled reminders. Details: [docs/background-jobs.md](docs/background-jobs.md).
 
 ## Environment variables
 
@@ -150,6 +161,9 @@ The frontend page shows a live status panel for PostgreSQL, Redis and the AI ser
 | `CORS_ORIGIN` | Comma-separated frontend origins allowed to call the API |
 | `AI_SERVICE_URL` | Base URL of the AI service |
 | `AI_SERVICE_API_KEY` | Shared secret sent to the AI service |
+| `AI_REQUEST_TIMEOUT_MS` | How long the backend waits for one AI call (default 30000) |
+| `QUEUE_MODE` | `bullmq` (default; Redis + worker) or `inline` (no Redis) |
+| `DISPLAY_TIMEZONE` | Timezone used in notification text (default `Asia/Kolkata`) |
 | `JWT_ACCESS_SECRET` | Signs access tokens (32+ characters) |
 | `ACCESS_TOKEN_TTL_MINUTES` | Access token lifetime (default 15) |
 | `REFRESH_TOKEN_TTL_DAYS` | Refresh token lifetime (default 7) |
@@ -186,20 +200,44 @@ The frontend page shows a live status panel for PostgreSQL, Redis and the AI ser
 
 ## API
 
-The full endpoint reference is in [docs/api-documentation.md](docs/api-documentation.md). The database design is in [docs/database-design.md](docs/database-design.md). How bookings work, including double-booking prevention and idempotency, is in [docs/booking-workflow.md](docs/booking-workflow.md).
+- Interactive reference: **Swagger UI at `/api/docs`**.
+- [docs/api-documentation.md](docs/api-documentation.md): conventions, error codes, behaviour.
+- [docs/database-design.md](docs/database-design.md): ER diagram and table notes.
+- [docs/booking-workflow.md](docs/booking-workflow.md): state machine, double-booking prevention, idempotency.
+- [docs/background-jobs.md](docs/background-jobs.md), [docs/ai-features.md](docs/ai-features.md), [docs/security-review.md](docs/security-review.md), [docs/deployment.md](docs/deployment.md).
+- Decisions: [docs/architecture-decisions/](docs/architecture-decisions/) (ADRs 0001–0009).
 
 ## Testing
 
 ```bash
-cd backend && npm test                              # Jest + Supertest
-cd ai-service && .venv\Scripts\python -m pytest     # Pytest
+cd backend && npm test                              # Jest + Supertest (281 tests)
+cd ai-service && .venv\Scripts\python -m pytest     # Pytest with a fake LLM (20 tests)
+cd e2e && npm install && npm test                   # Playwright (4 browser tests; needs the stack running and seeded)
 ```
 
-Backend tests run against the `DATABASE_URL_TEST` database. The suite applies pending migrations before it starts and empties every table before each test.
+Backend tests run against the `DATABASE_URL_TEST` database. The suite applies pending migrations before it starts and empties every table before each test. Background jobs run inline in tests. AI calls use a fake transport, so no network or API key is needed.
+
+For Playwright, install the browser once with `node node_modules/@playwright/test/cli.js install chromium` inside `e2e/`. It reads the demo password from `backend/.env`.
 
 ### Postman
 
-Import both files from [postman/](postman/), set `demoPassword` in the environment to your `SEED_DEMO_PASSWORD`, start the backend, and run the folders top to bottom. Sessions are held in Postman's cookie jar, and a collection-level script adds the `X-CSRF-Token` header.
+Import both files from [postman/](postman/) (96 requests), set `demoPassword` in the environment to your `SEED_DEMO_PASSWORD`, start the backend, and run the folders top to bottom. Sessions are held in Postman's cookie jar, and a collection-level script adds the `X-CSRF-Token` header. AI requests accept `503 AI_NOT_CONFIGURED` when no LLM key is set.
+
+## What is verified
+
+| Area | How it was checked | Result |
+|---|---|---|
+| Backend API (auth, RBAC, catalogue, providers, bookings, concurrency, reviews, complaints, notifications, AI orchestration, dashboards, OpenAPI routes) | Jest + Supertest | 281 passing |
+| AI service endpoints, validation, error mapping | Pytest with a fake LLM | 20 passing |
+| Full stack in a browser (search, book, cancel, live SSE notification, admin access control) | Playwright, Chromium | 4 passing |
+| Running stack through the Vite proxy (login, booking, idempotent replay, SSE, CSRF, AI path) | Scripted smoke test | 12/12 checks |
+| Frontend build | `vite build` | succeeds |
+| **BullMQ with a real Redis + worker** | **Not run** (no Redis on the development machine). Handlers are tested directly; queue code paths are not. | — |
+| **Real LLM answers (Groq/Gemini)** | **Not run** (no API key). LangChain clients for both providers construct correctly; behaviour tested with a fake. | — |
+| Postman collection | Written; not executed with Newman in this environment | — |
+| Deployment (`render.yaml`, `vercel.json`) | Written; not deployed | — |
+
+Test coverage percentages have not been measured.
 
 ### Windows note
 
@@ -213,7 +251,9 @@ If the project path contains `&`, dependency install scripts fail because they r
 | 1 | Database schema, authentication, RBAC | Done |
 | 2 | Services, providers, availability | Done |
 | 3 | Booking lifecycle and double-booking prevention | Done |
-| 4 | Redis, BullMQ, notifications | Next |
-| 5 | AI features | Planned |
-| 6 | Frontend pages | Planned |
-| 7 | Documentation, security review, deployment | Planned |
+| 4 | Redis, BullMQ, notifications, reviews, complaints | Done (live Redis not verified) |
+| 5 | AI features | Done (real LLM not verified) |
+| 6 | Frontend pages | Done |
+| 7 | Documentation, security review, deployment config | Done (not deployed) |
+
+**Possible next steps:** transactional outbox for job enqueueing, email provider, password reset and email verification, Redis-backed rate limits, CI pipeline.

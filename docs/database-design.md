@@ -2,7 +2,7 @@
 
 ServiceFlow uses PostgreSQL. Tables are defined with Drizzle ORM in `backend/src/db/schema/`, and Drizzle Kit turns those definitions into SQL migration files in `backend/drizzle/`.
 
-This document covers the 15 tables created so far. Two more are added with the features that need them: `complaints` (admin disputes) and `review_analyses` (Milestone 5).
+There are 17 tables. `complaints` and `review_analyses` (migration 0003) and the open-complaint index (migration 0004) are described in [Reviews, complaints and notifications](#reviews-complaints-and-notifications) below.
 
 ## Entity relationship diagram
 
@@ -28,6 +28,9 @@ erDiagram
     bookings ||--o{ booking_events : "has history"
     bookings ||--o| reviews : "reviewed by"
     provider_profiles ||--o{ reviews : receives
+    reviews ||--o| review_analyses : "analysed as"
+    bookings ||--o{ complaints : "disputed in"
+    users ||--o{ complaints : raises
 ```
 
 ## Conventions
@@ -146,3 +149,13 @@ Commands, run from `backend/`:
 npm run db:generate    # compare the schema files with the last snapshot and write a new migration
 npm run db:migrate     # apply migrations that have not been applied yet
 ```
+
+## Reviews, complaints and notifications
+
+**`review_analyses`**: one row per analysed review (unique `review_id`). `sentiment` is a PostgreSQL enum; `categories` is a JSON array whose values are checked against a fixed list in code before saving. Kept separate from `reviews` because it is produced later by a background job, may be regenerated, and is optional.
+
+**`complaints`**: raised by the customer or provider of a booking. Status `OPEN → IN_REVIEW → RESOLVED / DISMISSED`. A **partial unique index** on `(booking_id, raised_by) WHERE status IN ('OPEN','IN_REVIEW')` allows only one unresolved complaint per person per booking; after it is closed a new one may be raised.
+
+**`notifications`** (extended): `data` (JSON, e.g. `{"bookingId": ...}` for links) and `dedupe_key` with a unique index on `(user_id, dedupe_key)`. A retried background job inserts nothing the second time, so nobody is notified twice.
+
+**`provider_profiles.average_rating` / `review_count`**: recomputed from `reviews` inside the review transaction, after locking the provider row (`SELECT ... FOR UPDATE`), so concurrent reviews cannot overwrite each other's update. Covered by `reviews.test.js` ("two reviews at the same moment keep the average correct").

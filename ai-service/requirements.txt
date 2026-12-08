@@ -1,6 +1,12 @@
 # Runtime dependencies for the ServiceFlow AI service.
-# LangChain and the LLM provider packages are added in Milestone 5.
 fastapi>=0.115
 uvicorn[standard]>=0.30
 pydantic>=2.7
 pydantic-settings>=2.3
+# LLM orchestration. Only chat models + structured output are used: no RAG,
+# no embeddings, no vector stores.
+langchain-core>=0.3
+langchain-groq>=0.2
+langchain-google-genai>=2.0
+# Time-zone database; Windows Python does not ship one (needed for Asia/Kolkata etc.).
+tzdata>=2024.1

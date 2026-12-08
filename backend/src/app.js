@@ -4,13 +4,21 @@ import helmet from 'helmet';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import pinoHttp from 'pino-http';
+import swaggerUi from 'swagger-ui-express';
 
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
+import { buildOpenApiSpec } from './docs/openapi.js';
 import { csrfProtection } from './middleware/csrf.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { apiLimiter } from './middleware/rateLimiters.js';
 import adminRoutes from './modules/admin/admin.routes.js';
+import aiRoutes from './modules/ai/ai.routes.js';
+import { providerAnalyticsRoutes } from './modules/analytics/analytics.routes.js';
+import { complaintRoutes } from './modules/complaints/complaints.routes.js';
+import notificationRoutes from './modules/notifications/notifications.routes.js';
+import { providerReviewRoutes, reviewRoutes } from './modules/reviews/reviews.routes.js';
+import userRoutes from './modules/users/users.routes.js';
 import authRoutes from './modules/auth/auth.routes.js';
 import bookingRoutes from './modules/bookings/bookings.routes.js';
 import { categoryRoutes, serviceRoutes } from './modules/catalog/catalog.routes.js';
@@ -74,20 +82,30 @@ export function createApp() {
   // 6. CSRF check for state-changing requests that carry a session cookie.
   app.use('/api', csrfProtection);
 
-  // 7. Routes. Everything is versioned under /api/v1.
+  // 7. Interactive API documentation (Swagger UI) and the raw OpenAPI JSON.
+  const openApiSpec = buildOpenApiSpec();
+  app.get('/api/docs.json', (_req, res) => res.json(openApiSpec));
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApiSpec, { customSiteTitle: 'ServiceFlow API' }));
+
+  // 8. Routes. Everything is versioned under /api/v1.
   const v1 = express.Router();
   v1.use('/health', healthRoutes);
   v1.use('/auth', authRoutes);
   v1.use('/categories', categoryRoutes);
   v1.use('/services', serviceRoutes);
-  v1.use('/providers', providerRoutes);
+  v1.use('/providers', providerAnalyticsRoutes, providerReviewRoutes, providerRoutes);
   v1.use('/provider-services', providerServiceRoutes);
   v1.use('/availability', availabilityRoutes);
   v1.use('/bookings', bookingRoutes);
+  v1.use('/reviews', reviewRoutes);
+  v1.use('/complaints', complaintRoutes);
+  v1.use('/notifications', notificationRoutes);
+  v1.use('/users', userRoutes);
+  v1.use('/ai', aiRoutes);
   v1.use('/admin', adminRoutes);
   app.use('/api/v1', v1);
 
-  // 8. Fallbacks: unknown route, then the single error handler.
+  // 9. Fallbacks: unknown route, then the single error handler.
   app.use(notFoundHandler);
   app.use(errorHandler);
 

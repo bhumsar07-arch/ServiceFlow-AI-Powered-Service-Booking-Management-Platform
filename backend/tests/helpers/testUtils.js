@@ -11,7 +11,10 @@ import {
   services,
   users,
 } from '../../src/db/schema/index.js';
+import { drainInlineJobs } from '../../src/queues/producer.js';
 import { hashPassword } from '../../src/utils/password.js';
+
+export { drainInlineJobs };
 
 export const app = createApp();
 
@@ -19,6 +22,8 @@ export const TEST_PASSWORD = 'Passw0rd-for-tests';
 
 /** Empties every application table so each test starts from a known state. */
 export async function resetDatabase() {
+  // Background jobs from the previous test must finish before their rows are wiped.
+  await drainInlineJobs();
   const { rows } = await db.execute(
     sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`,
   );
@@ -139,6 +144,25 @@ export function book(customer, slot, service, { key, ...extra } = {}) {
   const req = call(customer, 'post', '/api/v1/bookings');
   if (key) req.set('Idempotency-Key', key);
   return req.send({ slotId: slot.id, serviceId: service.id, ...extra });
+}
+
+/** Moves a booking through the state machine as its provider, e.g. ['CONFIRMED', 'IN_PROGRESS', 'COMPLETED']. */
+export async function advanceBooking(provider, bookingId, statuses) {
+  for (const status of statuses) {
+    const res = await call(provider, 'patch', `/api/v1/bookings/${bookingId}/status`, { status });
+    if (res.status !== 200) throw new Error(`could not move booking to ${status}: ${JSON.stringify(res.body)}`);
+  }
+}
+
+/** A customer's booking, already moved to the given statuses by the provider. */
+export async function createBookingFixture({ statuses = [], ...options } = {}) {
+  const fixture = await createBookableSlot(options);
+  const customer = await createSession('CUSTOMER');
+  const res = await book(customer, fixture.slot, fixture.service);
+  if (res.status !== 201) throw new Error(`booking failed: ${JSON.stringify(res.body)}`);
+  await advanceBooking(fixture.provider, res.body.data.id, statuses);
+  await drainInlineJobs();
+  return { ...fixture, customer, booking: res.body.data };
 }
 
 /** An ISO timestamp a number of hours from now, rounded to the minute. */

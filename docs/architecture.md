@@ -72,3 +72,24 @@ The response states only `up` or `down` for each dependency. The reason for a fa
 | AI service unreachable | Readiness reports `degraded`. AI endpoints will return a clear error (*planned*). |
 | PostgreSQL unreachable | Readiness returns 503 |
 | Process receives SIGTERM | Stops accepting requests, finishes in-flight ones, closes connections, exits |
+
+## Background work, real time and AI
+
+- **Jobs:** the API enqueues jobs in Redis (BullMQ) after a transaction commits; `npm run worker` executes them with retries and exponential backoff. See [background-jobs.md](background-jobs.md) and ADR 0007.
+- **Real time:** notifications are pushed over Server-Sent Events; Redis pub/sub carries them from the worker to whichever API process holds the user's stream. Polling is the fallback. ADR 0009.
+- **AI:** Express → FastAPI AI service → Groq/Gemini via LangChain structured output. The LLM only suggests; Express validates every id against the database and only the customer's confirmed `POST /bookings` creates a booking. See [ai-features.md](ai-features.md) and ADR 0008.
+
+```mermaid
+flowchart LR
+    B[Browser] -- REST + cookies --> API[Express API]
+    B -- SSE --> API
+    API -- enqueue --> R[(Redis)]
+    W[Worker] -- jobs --> R
+    W -- publish --> R
+    R -- pub/sub --> API
+    API --> PG[(PostgreSQL)]
+    W --> PG
+    API -- X-Internal-Api-Key --> AI[AI service]
+    W -- review analysis --> AI
+    AI --> LLM[Groq / Gemini]
+```

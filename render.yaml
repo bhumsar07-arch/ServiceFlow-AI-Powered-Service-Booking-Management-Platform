@@ -1,0 +1,72 @@
+# Render Blueprint: backend API, background worker and AI service.
+# The frontend is deployed separately on Vercel (see frontend/vercel.json).
+#
+# Secrets marked `sync: false` are entered in the Render dashboard, never committed.
+# PostgreSQL and Redis can be Render-managed or external (Neon, Supabase, Upstash...);
+# set DATABASE_URL and REDIS_URL accordingly.
+services:
+  - type: web
+    name: serviceflow-api
+    runtime: node
+    rootDir: backend
+    buildCommand: npm ci && npm run db:migrate
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false # e.g. https://serviceflow.vercel.app
+      - key: AI_SERVICE_URL
+        sync: false # internal URL of serviceflow-ai
+      - key: AI_SERVICE_API_KEY
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: QUEUE_MODE
+        value: bullmq
+
+  - type: worker
+    name: serviceflow-worker
+    runtime: node
+    rootDir: backend
+    buildCommand: npm ci
+    startCommand: npm run worker
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: AI_SERVICE_URL
+        sync: false
+      - key: AI_SERVICE_API_KEY
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false # required by config validation even though the worker issues no tokens
+      - key: QUEUE_MODE
+        value: bullmq
+
+  - type: web
+    name: serviceflow-ai
+    runtime: python
+    rootDir: ai-service
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: INTERNAL_API_KEY
+        sync: false # same value as AI_SERVICE_API_KEY
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

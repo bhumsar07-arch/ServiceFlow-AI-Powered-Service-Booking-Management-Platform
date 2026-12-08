@@ -7,6 +7,8 @@ import { toNumber } from '../../utils/sql.js';
 import { recordAudit } from '../audit/audit.repository.js';
 import { findProfileByUserId, findPublicProviderById } from '../providers/providers.repository.js';
 import * as repo from './bookings.repository.js';
+import { onBookingCreated, onBookingStatusChanged } from './bookings.events.js';
+import { findReviewForBooking } from '../reviews/reviews.service.js';
 import { SLOT_RELEASING_STATUSES, assertTransition } from './bookings.stateMachine.js';
 
 const ACTIVE_SLOT_INDEX = 'bookings_one_active_per_slot_idx';
@@ -150,6 +152,8 @@ export async function createBooking(customer, input, idempotencyKey) {
     throw err;
   }
 
+  // After commit: tell the provider (and customer) in the background.
+  if (!result.replayed) await onBookingCreated(result.bookingId);
   return finishCreate(result);
 }
 
@@ -194,9 +198,10 @@ export async function getBooking(user, bookingId) {
   // "Not yours" and "does not exist" get the same 404, so ids cannot be probed.
   if (!row || !(await resolveActorRole(user, row))) throw AppError.notFound('Booking not found');
 
-  const events = await repo.listBookingEvents(bookingId);
+  const [events, review] = await Promise.all([repo.listBookingEvents(bookingId), findReviewForBooking(bookingId)]);
   return {
     ...toBooking(row),
+    review,
     events: events.map((event) => ({
       id: event.id,
       oldStatus: event.oldStatus,
@@ -220,7 +225,7 @@ export async function getBooking(user, bookingId) {
  * rejected by the state machine.
  */
 export async function changeStatus(user, bookingId, nextStatus, note) {
-  await db.transaction(async (tx) => {
+  const change = await db.transaction(async (tx) => {
     const booking = await repo.lockBooking(bookingId, tx);
     const actorRole = booking && (await resolveActorRole(user, booking, tx));
     if (!actorRole) throw AppError.notFound('Booking not found');
@@ -252,8 +257,11 @@ export async function changeStatus(user, bookingId, nextStatus, note) {
         tx,
       );
     }
+    return { actorRole, scheduledStart: booking.scheduledStart };
   });
 
+  // After commit: notifications and reminders are queued, never run inside the transaction.
+  await onBookingStatusChanged({ bookingId, status: nextStatus, note, ...change });
   return getBooking(user, bookingId);
 }
 

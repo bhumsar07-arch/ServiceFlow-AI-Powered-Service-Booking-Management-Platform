@@ -10,7 +10,10 @@ import { buildMeta, paginationQuery, toOffset } from '../../utils/pagination.js'
 import { idParam } from '../../utils/validators.js';
 import { recordAudit } from '../audit/audit.repository.js';
 import { revokeAllTokensForUser } from '../auth/auth.repository.js';
+import { adminAnalyticsRoutes } from '../analytics/analytics.routes.js';
 import { adminCatalogRoutes } from '../catalog/catalog.routes.js';
+import { adminComplaintRoutes } from '../complaints/complaints.routes.js';
+import { adminReviewRoutes } from '../reviews/reviews.routes.js';
 import { adminProviderRoutes } from '../providers/providers.routes.js';
 import { findUserById, listUsers, toPublicUser, updateUserStatus } from '../users/users.repository.js';
 
@@ -75,5 +78,10 @@ router.patch('/users/:id/status', validate({ params: idParam, body: userStatusSc
 // ---------- Catalogue and providers ----------
 router.use(adminCatalogRoutes);
 router.use(adminProviderRoutes);
+
+// ---------- Reviews, complaints, dashboard, background jobs ----------
+router.use(adminReviewRoutes);
+router.use(adminComplaintRoutes);
+router.use(adminAnalyticsRoutes);
 
 export default router;

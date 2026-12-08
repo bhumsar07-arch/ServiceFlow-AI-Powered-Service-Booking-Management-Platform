@@ -2,7 +2,9 @@
 
 Base URL: `http://localhost:4000/api/v1`
 
-This document covers the endpoints that exist today. It grows with each milestone.
+**Interactive reference:** Swagger UI at `http://localhost:4000/api/docs` (raw spec at `/api/docs.json`). It lists every endpoint with its access rule and body fields; `tests/openapi.test.js` fails if a documented route does not exist.
+
+This document explains behaviour in more depth. Reviews, complaints, notifications, AI and dashboard endpoints are summarised at the end.
 
 ## Conventions
 
@@ -378,3 +380,52 @@ Lists users, newest first.
 ```
 
 **Errors:** 400 `VALIDATION_ERROR`, 401 `UNAUTHORIZED`, 403 `FORBIDDEN`.
+
+## Reviews
+
+| Method and path | Access | Notes |
+|---|---|---|
+| `POST /reviews` | Customer | `{bookingId, rating 1-5, comment?}`. Own booking, status COMPLETED, once (409 `ALREADY_REVIEWED`). Updates the provider rating in the same transaction and queues AI analysis. |
+| `GET /providers/:id/reviews` | Public | Paginated; `meta.distribution` = count per star. No emails. |
+| `GET /reviews/mine`, `GET /reviews/mine/insights` | Provider | Own reviews with AI analysis; sentiment and category totals. |
+| `POST /reviews/mine/summary` | Provider | AI summary of recent written reviews. |
+| `GET /admin/reviews?sentiment=&minRating=&maxRating=&providerId=` | Admin | |
+| `GET /admin/reviews/insights?providerId=` | Admin | |
+| `POST /admin/reviews/:id/reanalyze` | Admin | 202; queues analysis again. |
+
+## Complaints
+
+| Method and path | Access | Notes |
+|---|---|---|
+| `POST /complaints` | Customer or provider of the booking | `{bookingId, subject 5-150, description ≥20}`. One open complaint per booking and person (409 `COMPLAINT_ALREADY_OPEN`). |
+| `GET /complaints`, `GET /complaints/:id` | Owner (admin sees all) | Others' complaints are 404. |
+| `PATCH /admin/complaints/:id` | Admin | `{status, resolution}` with status `IN_REVIEW`, `RESOLVED` or `DISMISSED`; resolution required to close; closed complaints are final (409). Audited; the raiser is notified. |
+
+## Notifications
+
+| Method and path | Notes |
+|---|---|
+| `GET /notifications?unread=true&page=&limit=` | Own only; `meta.unreadCount`. |
+| `GET /notifications/unread-count` | |
+| `PATCH /notifications/:id/read`, `PATCH /notifications/read-all` | |
+| `GET /notifications/stream` | Server-Sent Events. Events: `ready`, `notification` (`{type, notification}`), `session-expired`. Heartbeat comment every 25 s. Max 5 streams per user. |
+
+## AI (customer unless stated)
+
+| Method and path | Notes |
+|---|---|
+| `POST /ai/parse-request` | `{text}` → structured request (service id from our catalogue, urgency, ISO date, follow-up questions). |
+| `POST /ai/assistant/chat` | `{conversationId?, message}` → `{conversationId, reply, action, search, recommendations[]}`. Recommendations are real providers and slots; nothing is booked. |
+| `GET /ai/conversations`, `GET /ai/conversations/:id` | Own conversations only. |
+| `POST /ai/work-orders/:bookingId/summary` | Provider of the booking or admin. |
+
+AI errors: `503 AI_NOT_CONFIGURED` (no LLM key), `503 AI_UNAVAILABLE`, `504 AI_TIMEOUT`, `502 AI_FAILED`, `429` (40 calls per hour per user).
+
+## Users and dashboards
+
+| Method and path | Access | Notes |
+|---|---|---|
+| `GET /users/me`, `PATCH /users/me` | Logged in | Only `name` and `phone` can change. |
+| `GET /providers/profile/analytics` | Provider | Status counts, revenue, monthly series, top services. |
+| `GET /admin/stats` | Admin | Users, approvals, bookings, 30-day series, categories, complaints, AI usage. |
+| `GET /admin/jobs` | Admin | Queue counts and recent failures (`mode: inline` without Redis). |
